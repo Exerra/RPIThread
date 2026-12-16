@@ -1,0 +1,73 @@
+RPIThread changes to the Raspberry Pi kernel's brcmfmac driver: a command channel for
+user space (rpithread.c) and no SDIO idle sleep.  Applies to 6.1, 6.6, 6.12 and 6.18.
+
+--- a/core.c
++++ b/core.c
+@@ -28,6 +28,7 @@
+ #include "proto.h"
+ #include "pcie.h"
+ #include "common.h"
++#include "rpithread.h"
+ 
+ #define MAX_WAIT_FOR_8021X_TX			msecs_to_jiffies(950)
+ 
+@@ -665,6 +666,7 @@
+ 
+ 	ndev->priv_destructor = brcmf_cfg80211_free_netdev;
+ 	brcmf_dbg(INFO, "%s: Broadcom Dongle Host Driver\n", ndev->name);
++	rpithread_attach(ifp);
+ 	return 0;
+ 
+ fail:
+@@ -675,6 +677,7 @@
+ 
+ void brcmf_net_detach(struct net_device *ndev, bool locked)
+ {
++	rpithread_detach(netdev_priv(ndev));
+ 	if (ndev->reg_state == NETREG_REGISTERED) {
+ 		if (locked)
+ 			cfg80211_unregister_netdevice(ndev);
+@@ -1521,10 +1524,14 @@
+ {
+ 	int err;
+ 
+-	err = brcmf_sdio_register();
++	err = rpithread_init();
+ 	if (err)
+ 		return err;
+ 
++	err = brcmf_sdio_register();
++	if (err)
++		goto error_sdio_register;
++
+ 	err = brcmf_usb_register();
+ 	if (err)
+ 		goto error_usb_register;
+@@ -1538,6 +1545,8 @@
+ 	brcmf_usb_exit();
+ error_usb_register:
+ 	brcmf_sdio_exit();
++error_sdio_register:
++	rpithread_exit();
+ 	return err;
+ }
+ 
+@@ -1546,5 +1555,6 @@
+ 	brcmf_sdio_exit();
+ 	brcmf_usb_exit();
+ 	brcmf_pcie_exit();
++	rpithread_exit();
+ }
+ 
+--- a/sdio.c
++++ b/sdio.c
+@@ -4513,7 +4513,8 @@
+ 
+ 	/* ...and initialize clock/power states */
+ 	bus->clkstate = CLK_SDONLY;
+-	bus->idletime = BRCMF_IDLE_INTERVAL;
++	/* RPIThread: never idle.  With the patched firmware the chip does not wake again. */
++	bus->idletime = 0;
+ 	bus->idleclock = BRCMF_IDLE_ACTIVE;
+ 
+ 	/* SR state */

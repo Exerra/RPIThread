@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the Thread border router once the other services are up
+
+[Timer]
+OnBootSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,19 @@
+[Unit]
+Description=Thread border router on the onboard Wi-Fi chip
+Documentation=file:///opt/rpithread/README.md
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target NetworkManager.service dhcpcd.service bluetooth.service
+StartLimitIntervalSec=30min
+StartLimitBurst=6
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/opt/rpithread/scripts/run.sh
+Restart=on-failure
+RestartSec=15
+# The first start after a kernel update compiles the driver.
+TimeoutStartSec=15min
+TimeoutStopSec=60
+KillMode=mixed

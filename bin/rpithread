@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Command line for the RPIThread border router.
+set -euo pipefail
+. "$(dirname "$(readlink -f "$0")")/../scripts/common.sh"
+
+usage() {
+    cat << 'EOF'
+usage: rpithread COMMAND
+
+  status            is it running, and who is connected?
+  start | stop | restart
+  enable | disable  start automatically at boot, or not
+  logs [-f]         the log since the last boot (-f: follow)
+  test [SECONDS]    count what the radio receives and sends (default 30 s)
+  doctor            check the whole setup; the output is safe to post (no keys, no addresses)
+  ot ARGS...        run an OpenThread command, e.g. 'rpithread ot neighbor table'
+  dataset           print the network's credentials for another controller (SECRET)
+  pair CODE         pair a Matter device through python-matter-server on this Pi
+  build             rebuild the driver, e.g. before rebooting into a new kernel:
+                    'sudo rpithread build KERNEL_RELEASE'
+
+Settings: /etc/rpithread.conf (then 'sudo rpithread restart')
+EOF
+}
+
+sudo_again() { [ "$(id -u)" = 0 ] || exec sudo "$(readlink -f "$0")" "$@"; }
+active() { systemctl is-active --quiet rpithread.service; }
+
+status() {
+    local s
+    s="$(systemctl is-active rpithread.service || true)"
+    echo "service:  $s$(systemctl is-enabled --quiet rpithread.timer 2> /dev/null && echo ', starts at boot')"
+    [ "$s" = active ] || { echo "see 'rpithread logs'"; return 1; }
+    echo "role:     $(ot state | head -n1), channel $(ot channel | head -n1)"
+    echo "network:  $(ot networkname | head -n1)"
+    echo "devices:  $(ot child table | grep -cE '^\| +[0-9]+ ' || true) attached, $(ot srp server service | grep -cE '_matter._tcp' || true) Matter service(s) announced"
+    python3 - "$RUN_DIR/stats.json" << 'EOF'
+import json, sys, time
+s = json.load(open(sys.argv[1]))
+print(f"radio:    {s['rx_frames']} frames received ({s['rx_damaged']} damaged), {s['tx_frames']} sent "
+      f"({s['tx_no_ack']} unanswered), statistics {time.time() - s['updated_at']:.0f} s old")
+if s["tx_acked_percent"] is not None:
+    print(f"          {s['tx_acked_percent']} % of the latest attempts acknowledged (70 or more is normal)")
+EOF
+}
+
+radio_test() {
+    active || die "the service is not running"
+    python3 - "$RUN_DIR/stats.json" "${1:-30}" << 'EOF'
+import json, sys, time
+read = lambda: json.load(open(sys.argv[1]))
+seconds = int(sys.argv[2])
+a = read()
+print(f"listening on channel {a['channel']} for {seconds} s ...")
+time.sleep(seconds)
+b = read()
+d = {k: b[k] - a[k] for k in a if k.startswith(("rx_", "tx_", "radio_")) and "percent" not in k}
+for k, v in d.items():
+    print(f"  {k:16} {v}")
+if b["updated_at"] == a["updated_at"]:
+    sys.exit("FAILED: the radio daemon hangs; see 'rpithread logs'")
+if d["radio_restarts"] > 2 or d["tx_errors"]:
+    sys.exit("FAILED: the radio keeps failing; see 'rpithread logs'")
+if not d["rx_frame_starts"]:
+    print("The radio runs but heard no Thread or Zigbee traffic.  That is normal without devices nearby.")
+else:
+    print(f"OK: {d['rx_frames']} good frames.  Up to one in four damaged is normal, retries cover that.")
+EOF
+}
+
+doctor() {
+    local bad=0 d ifc k
+    k="$(uname -r)"
+    ok() { echo "ok    $*"; }
+    no() { echo "FAIL  $*"; bad=1; }
+    check() { local text="$1"; shift; if "$@" > /dev/null 2>&1; then ok "$text"; else no "$text"; fi; }
+    d="$(driver_dir)"
+    echo "      $(tr -d '\0' < /proc/device-tree/model), kernel $k, $(. /etc/os-release; echo "$PRETTY_NAME")"
+    check "Raspberry Pi 4 Model B" grep -q 'Raspberry Pi 4 Model B' /proc/device-tree/model
+    check "64-bit system" [ "$(dpkg --print-architecture)" = arm64 ]
+    check "Wi-Fi driver is a module" modinfo -n brcmfmac
+    check "kernel headers installed" [ -e "/lib/modules/$k/build/Makefile" ]
+    check "driver built for this kernel" [ -e "$d/brcmfmac.ko" ]
+    check "firmware installed" [ -s "$FW_DIR/brcmfmac43455-sdio.bin" ]
+    check "docker running" docker info
+    check "stock Wi-Fi driver kept away at boot" grep -qs '^blacklist brcmfmac' /etc/modprobe.d/rpithread.conf
+    check "starts at boot" systemctl is-enabled rpithread.timer
+    [ ! -e "$STATE_DIR/unfinished-starts" ] || no "$(cat "$STATE_DIR/unfinished-starts") start(s) never finished (see CLAUDE.md, 'Troubleshooting')"
+    check "service running" active
+    if ifc="$(radio_if)"; then ok "radio interface present"; else no "radio interface present"; fi
+    check "our driver loaded" grep -q rpithread_attach /proc/kallsyms
+    if [ -n "${ifc:-}" ]; then
+        check "interface is up" grep -q 0x1 <(printf '0x%x\n' $(($(cat "/sys/class/net/$ifc/flags") & 1)))
+        check "radio and LAN are different interfaces" [ "$ifc" != "$(backbone_if)" ]
+    fi
+    check "radio daemon ready" [ -e "$RUN_DIR/tty" ]
+    check "no kernel crash in the log" bash -c '! dmesg | grep -qE "Internal error|Oops|kernel BUG"'
+    if active; then
+        ok "Thread role: $(ot state | head -n1)"
+        check "IPv6 forwarding on" [ "$(sysctl -n net.ipv6.conf.all.forwarding)" = 1 ]
+        check "border routing running" grep -qi running <(ot br state)
+    fi
+    [ "$bad" = 0 ] && echo "All good."
+    return "$bad"
+}
+
+cmd="${1:-help}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+    status)          sudo_again status; status ;;
+    start|stop|restart)
+        sudo_again "$cmd"
+        # An explicit request: forget earlier failures.
+        [ "$cmd" = stop ] || systemctl reset-failed rpithread.service 2> /dev/null || true
+        systemctl "$cmd" rpithread.service
+        [ "$cmd" = stop ] || status ;;
+    enable|disable)  sudo_again "$cmd"; systemctl "$cmd" rpithread.timer ;;
+    logs)            sudo_again logs "$@"; exec journalctl -b -u rpithread.service "$@" ;;
+    test)            sudo_again test "$@"; radio_test "$@" ;;
+    doctor)          sudo_again doctor; doctor ;;
+    ot)              sudo_again ot "$@"; ot "$@" ;;
+    dataset)         sudo_again dataset
+                     warn "whoever has this can join and read your Thread network"
+                     ot dataset active -x | grep -E '^[0-9a-f]+$' ;;
+    pair)            sudo_again pair "$@"; exec python3 "$ROOT/tools/pair.py" "$@" ;;
+    build)           sudo_again build "$@"; exec "$ROOT/scripts/build-driver.sh" "$@" ;;
+    help|-h|--help)  usage ;;
+    *)               usage >&2; exit 2 ;;
+esac

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Compile the driver against the newest Raspberry Pi OS kernel of a Debian release, inside a
+# container:   tests/compile-driver.sh bookworm|trixie
+# Compiling does not prove that it runs; see "Tested with" in the README.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+docker run --rm --platform linux/arm64 -v "$ROOT:/src:ro" "debian:${1:?release}-slim" bash -euc '
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends ca-certificates curl git patch make gcc kmod python3 >/dev/null
+    . /etc/os-release
+    echo "deb [trusted=yes] https://archive.raspberrypi.com/debian $VERSION_CODENAME main" > /etc/apt/sources.list.d/rpi.list
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends linux-headers-rpi-v8 >/dev/null
+    kver="$(ls /lib/modules | grep -E "rpi-v8$" | sort -V | tail -n1)"
+    /src/scripts/build-driver.sh "$kver" /tmp/out
+    modinfo -F vermagic /tmp/out/brcmfmac.ko
+    modinfo -p /tmp/out/brcmfmac.ko | grep alternative_fw_path
+    nm /tmp/out/brcmfmac.ko | grep -c " [tT] rpithread_"
+'

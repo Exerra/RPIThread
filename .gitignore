@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.ko
+*.bin
+*.o
+*.new
+# network keys
+otbr/
+otbr-data/
+*.data
+# notes of coding agents
+CLAUDE.local.md
+.claude/

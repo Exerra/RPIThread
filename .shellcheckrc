@@ -1,0 +1,4 @@
+external-sources=true
+source-path=SCRIPTDIR
+# invoked through trap / by name; VERBOSE vs. verbose is intended
+disable=SC1091,SC2329,SC2153,SC2317

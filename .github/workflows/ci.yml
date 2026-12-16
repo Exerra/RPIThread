@@ -1,0 +1,26 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y python3-cryptography
+      - run: /usr/bin/python3 -m unittest discover -s tests -v
+      - run: shellcheck -x -S info install.sh uninstall.sh bin/rpithread scripts/*.sh tests/*.sh
+      - name: The firmware patch fits the original firmware
+        run: |
+          . scripts/common.sh
+          curl -fsSL --retry 3 -o /tmp/original "https://raw.githubusercontent.com/seemoo-lab/nexmon/$NEXMON_COMMIT/firmwares/bcm43455c0/7_45_189/brcmfmac43455-sdio.bin"
+          python3 tools/fwpatch.py apply /tmp/original firmware/rpithread.fwpatch /tmp/patched
+  driver:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [bookworm, trixie]
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/compile-driver.sh ${{ matrix.release }}
