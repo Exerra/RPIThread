@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Turn a Raspberry Pi 4B into a Thread border router that uses only the onboard Wi-Fi chip.
+# Turn a Raspberry Pi 4B or Pi 5B into a Thread border router that uses only the onboard Wi-Fi chip.
 #
 #   sudo ./install.sh [--yes] [--no-start] [--channel N] [--backbone IFACE]
 #
 # Safe to run again (it updates).  Undo with: sudo /opt/rpithread/uninstall.sh
+if [ -z "${BASH_VERSION:-}" ]; then
+    echo "[rpithread] ERROR: run this with bash (for example: sudo bash ./install.sh)." >&2
+    exit 1
+fi
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)"
 . "$SELF/scripts/common.sh"
@@ -22,8 +26,10 @@ done
 
 # --- can this work here? --------------------------------------------------------------------
 need_root
-grep -q 'Raspberry Pi 4 Model B' /proc/device-tree/model 2> /dev/null ||
-    die "this is not a Raspberry Pi 4 Model B.  Other models have other chips or wiring; see 'Other boards' in CLAUDE.md"
+command -v apt-get > /dev/null 2>&1 && command -v dpkg > /dev/null 2>&1 ||
+    die "this installer needs a Debian-based Raspberry Pi OS (apt-get and dpkg are missing).  Home Assistant OS has no package manager or kernel headers for the patched driver; use Raspberry Pi OS and run Home Assistant there, or keep Home Assistant OS and use a USB Thread dongle"
+supported_board ||
+    die "unsupported board '$(board_model)': need a Raspberry Pi 4 Model B or Raspberry Pi 5 Model B.  Other models have other chips or wiring; see 'Other boards' in CLAUDE.md"
 [ "$(dpkg --print-architecture)" = arm64 ] || die "a 64-bit Raspberry Pi OS is needed (this one is $(dpkg --print-architecture))"
 [ -z "$CHANNEL" ] || { [[ "$CHANNEL" =~ ^[0-9]+$ ]] && [ "$CHANNEL" -ge 12 ] && [ "$CHANNEL" -le 24 ]; } ||
     die "the channel must be 12 to 24"
@@ -65,10 +71,17 @@ done
 command -v docker > /dev/null || want+=(docker.io)
 if [ ! -e "/lib/modules/$KVER/build/Makefile" ]; then
     apt-get update -q
+    case "$KVER" in
+        *2712*) meta=linux-headers-rpi-2712 ;;
+        *v8*)   meta=linux-headers-rpi-v8 ;;
+        *)      if is_pi5; then meta=linux-headers-rpi-2712; else meta=linux-headers-rpi-v8; fi ;;
+    esac
     if apt-cache show "linux-headers-$KVER" > /dev/null 2>&1; then
         want+=("linux-headers-$KVER")
         # The second one keeps the headers in step with future kernel updates.
-        apt-cache show linux-headers-rpi-v8 > /dev/null 2>&1 && want+=(linux-headers-rpi-v8)
+        apt-cache show "$meta" > /dev/null 2>&1 && want+=("$meta")
+    elif apt-cache show "$meta" > /dev/null 2>&1; then
+        want+=("$meta")
     elif apt-cache show raspberrypi-kernel-headers > /dev/null 2>&1; then
         want+=(raspberrypi-kernel-headers)
     else

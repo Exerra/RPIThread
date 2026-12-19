@@ -78,7 +78,8 @@ of exactly the running kernel version, so there is no copy of it in this reposit
 
 `rpithread.timer` starts `rpithread.service` a minute after boot. It
 
-1. switches the chip off and on again (its power switch hangs off the Pi's GPIO expander),
+1. switches the chip off and on again (on a Pi 4 through the GPIO expander; on a Pi 5 by unbinding
+   and binding the SDIO host, whose regulator drives WL_ON),
 2. loads our driver, which loads our firmware,
 3. starts `rcp.py`, waits for the pseudo-terminal, and
 4. starts the border router container.

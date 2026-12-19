@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""The Raspberry Pi 4's Wi-Fi chip as an IEEE 802.15.4 radio.
+"""The Raspberry Pi 4/5's Wi-Fi chip as an IEEE 802.15.4 radio.
 
 Talks to the patched firmware (firmware/ioctl.c) through the netlink socket of the patched
 driver (driver/rpithread.c).  Needs CAP_NET_ADMIN.

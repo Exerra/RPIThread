@@ -1,7 +1,7 @@
 # RPIThread: instructions for coding agents
 
-This project turns the onboard Wi-Fi chip (BCM43455c0) of a Raspberry Pi 4B into an IEEE 802.15.4 radio and
-runs a Thread border router on it. You are probably here for one of two reasons:
+This project turns the onboard Wi-Fi chip (BCM43455c0) of a Raspberry Pi 4B or Pi 5B into an IEEE
+802.15.4 radio and runs a Thread border router on it. You are probably here for one of two reasons:
 
 - **A user wants it running on their Pi** and `install.sh` was not enough → [Installing by hand](#installing-by-hand)
   and [Troubleshooting](#troubleshooting).
@@ -69,11 +69,12 @@ If it cannot work on this system, do its steps one by one. Each has a check; do 
 **1. Requirements**
 
 ```sh
-tr -d '\0' < /proc/device-tree/model; echo     # Raspberry Pi 4 Model B
+tr -d '\0' < /proc/device-tree/model; echo     # Raspberry Pi 4 Model B or Raspberry Pi 5 Model B
 uname -m; dpkg --print-architecture            # aarch64, arm64
 ip -4 route show default                       # not through the onboard Wi-Fi
-ls /sys/bus/platform/drivers/mmc-bcm2835/      # contains fe300000.mmcnr
-cat /sys/class/gpio/gpiochip*/label            # contains raspberrypi-exp-gpio
+ls /sys/bus/platform/drivers/mmc-bcm2835/      # Pi 4: contains fe300000.mmcnr
+ls /sys/bus/platform/drivers/sdhci-brcmstb/    # Pi 5: contains 1001100000.mmc
+cat /sys/class/gpio/gpiochip*/label            # Pi 4: contains raspberrypi-exp-gpio
 modinfo -n brcmfmac                            # a path, not "(builtin)"
 ls -d /lib/modules/$(uname -r)/build/          # kernel headers
 ```
@@ -137,9 +138,11 @@ on one of the channels 12 to 24.
 `build-driver.sh` fetches the driver source of exactly the running version from the stable kernel tree.
 [README.md](README.md#tested-with) lists what was tested. If it fails:
 
-- **No headers**: `linux-headers-rpi-v8` (Bookworm and later) or `raspberrypi-kernel-headers` (Bullseye). They are for the
-  newest kernel, so the running one may be too old: the user has to update and reboot. A kernel from `rpi-update` has no
-  package; `rpi-source` can get its headers. Use `KDIR=` for headers elsewhere.
+- **No headers**: `linux-headers-rpi-v8` (Pi 4, Bookworm and later), `linux-headers-rpi-2712` (Pi 5, the
+  default 16K-page kernel), or `raspberrypi-kernel-headers` (Bullseye). They are for the newest kernel, so the running
+  one may be too old: the user has to update and reboot. A kernel from `rpi-update` has no package; `rpi-source` can get
+  its headers. Use `KDIR=` for headers elsewhere.  The headers must match the running flavour (`+rpt-rpi-2712` vs
+  `+rpt-rpi-v8`), not just the version number.
 - **The tag does not exist or the kernel is not a Raspberry Pi one**: get the matching
   `drivers/net/wireless/broadcom/brcm80211` yourself and pass it as `DRIVER_SRC=`.
 - **The patch does not apply**: it is small. For each failed hunk, find where the code went. What it must achieve:
@@ -152,8 +155,8 @@ on one of the channels 12 to 24.
   how the surrounding driver of the same version does it.
 - **"disagrees about version of symbol"** when loading: the headers belong to another build of the kernel.
 
-`tests/compile-driver.sh bookworm|trixie` compiles against the current Raspberry Pi OS kernel in a container. Please
-keep the patch working for older kernels too.
+`tests/compile-driver.sh bookworm|trixie [v8|2712]` compiles against the current Raspberry Pi OS kernel in a
+container (Pi 4 4K and Pi 5 16K flavours). Please keep the patch working for older kernels too.
 
 ## Other boards
 
@@ -162,7 +165,7 @@ Assume it does not work, and tell the user so before you spend their time.
 | | chip | |
 |---|---|---|
 | Pi 400, CM4, 3B+, 3A+ | a BCM43455 or a close relative | untested. The chip must report `BCM4345/6`; look up how its WL_ON and SDIO host are wired and adapt `wl_on`, `MMC_DEV`, `MMC_DRV` and the check in `install.sh`. CM4 exists without Wi-Fi; the antenna differs. |
-| Pi 5, 500 | BCM43455 too | untested. Power and SDIO are wired differently (RP1 and others), the kernel may use 16K pages. Expect real work. |
+| Pi 5, 500 | BCM43455 too | the scripts select the BCM2712 SDIO host (`sdhci-brcmstb`, `1001100000.mmc`), whose `vmmc-supply` is the WL_ON regulator (BCM2712 GIO line 28), and the Pi 5 firmware NVRAM names. 16K-page kernels need `linux-headers-rpi-2712`. Not run on hardware yet. |
 | Pi 3B, Zero W, Zero 2 W | BCM43430/43436 | no. Another chip: new firmware addresses, another PHY, probably not enough memory. |
 
 The firmware patch fits exactly one firmware (BCM43455c0, 7.45.189). Do not force it onto another.
@@ -177,7 +180,7 @@ First `sudo rpithread doctor` and `sudo rpithread logs | tail -n 50`.
 |---|---|
 | "the last 2 starts did not finish" | The Pi went down while the radio was loading: a crash, or just a power cut. Look for the reason (previous kernel log, if the journal is persistent) before you delete `/var/lib/rpithread/unfinished-starts` and start again. |
 | "the kernel is stuck starting the Wi-Fi chip" | Nothing but a reboot helps. Ask. |
-| `brcmf_sdio_download_firmware` errors in dmesg, and no "Firmware: BCM4345/6" line | Files missing or empty in `/lib/firmware/rpithread/brcm`: run `get-firmware.sh`. (A failed "Direct firmware load" of a name with `raspberrypi,4-model-b` is normal: the kernel tries that name first.) |
+| `brcmf_sdio_download_firmware` errors in dmesg, and no "Firmware: BCM4345/6" line | Files missing or empty in `/lib/firmware/rpithread/brcm`: run `get-firmware.sh`. (A failed "Direct firmware load" of a board-specific name such as `raspberrypi,5-model-b` or `raspberrypi,4-model-b` is normal: the kernel tries that name first, then the generic files.) |
 | Radio starts over and over | `rpithread test` counts `radio_restarts`. One now and then is normal, see "Good and bad radio starts" in the hardware notes. With "did not start properly in 60 attempts" in the log, some other program probably uses the chip; otherwise `sudo rpithread restart`. |
 | `rx_frame_starts` grows, `rx_frames` does not | Wi-Fi traffic looks like the start of a frame. Wrong channel? `rpithread ot channel` must be that of the device. |
 | Neither grows | No device is sending, or the firmware is not ours: `doctor` checks "our driver loaded". |
