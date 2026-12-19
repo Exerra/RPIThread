@@ -1,8 +1,8 @@
 # RPIThread
 
-**A Thread border router on a plain Raspberry Pi 4B. No dongle, no extra radio.**
+**A Thread border router on a plain Raspberry Pi 4B or Pi 5B. No dongle, no extra radio.**
 
-Thread devices speak IEEE 802.15.4. The Raspberry Pi 4 has no radio for that, but its Wi-Fi chip
+Thread devices speak IEEE 802.15.4. The Raspberry Pi 4 and 5 have no radio for that, but their Wi-Fi chip
 (BCM43455c0) uses the same 2.4 GHz band. RPIThread patches the chip's firmware so that it sends and
 receives raw 802.15.4 frames, and plugs the result into the standard
 [OpenThread Border Router](https://openthread.io/guides/border-router).
@@ -29,9 +29,10 @@ receives raw 802.15.4 frames, and plugs the result into the standard
 
 ## What you need
 
-- A **Raspberry Pi 4 Model B**. Not a Pi 3, 5, 400, Zero or CM4: see
-  [Other boards](CLAUDE.md#other-boards).
-- **64-bit** Raspberry Pi OS (or Debian with the Raspberry Pi kernel).
+- A **Raspberry Pi 4 Model B or Raspberry Pi 5 Model B**. Not a Pi 3, 400, Zero or CM4: see
+  [Other boards](CLAUDE.md#other-boards). Pi 5 support is included but not yet tested on hardware.
+- **64-bit** Raspberry Pi OS (or Debian with the Raspberry Pi kernel). Home Assistant OS is not supported:
+  it has no package manager, compiler or kernel headers for the patched driver.
 - A **wired network connection**. The onboard Wi-Fi stops being Wi-Fi.
 - 1 GB of free space on the SD card.
 
@@ -67,9 +68,11 @@ Settings are in `/etc/rpithread.conf`. To remove everything and get your Wi-Fi b
 
 ## Home Assistant
 
-Add the *OpenThread Border Router* integration with the URL `http://127.0.0.1:8081`. That works if Home
-Assistant runs on this Pi with host networking. If it runs elsewhere, set `REST_LISTEN=0.0.0.0` in
-`/etc/rpithread.conf` first, but note that this interface has no password and hands out the network key.
+This project runs on Raspberry Pi OS. If Home Assistant runs on this Pi with host networking (Container
+or Supervised), add the *OpenThread Border Router* integration with the URL `http://127.0.0.1:8081`.
+Home Assistant OS itself cannot install this kernel driver; on Home Assistant OS, use a USB Thread dongle.
+If Home Assistant runs elsewhere, set `REST_LISTEN=0.0.0.0` in `/etc/rpithread.conf` first, but note that
+this interface has no password and hands out the network key.
 
 Then make this network the preferred one under *Settings → Devices & services → Thread*.
 
@@ -122,6 +125,7 @@ and lamps. Expect trouble with many devices, firmware updates over Thread, or lo
 | Raspberry Pi 4B Rev 1.4, kernel 6.1.21 (64-bit), Debian 11 | runs |
 | Raspberry Pi OS Bookworm, kernel 6.12.119 | driver compiles; not run on hardware yet |
 | Raspberry Pi OS Trixie, kernel 6.18.65 | driver compiles; not run on hardware yet |
+| Raspberry Pi 5 Model B Rev 1.1 | script support added; not run on hardware yet |
 
 A kernel update needs a newly compiled driver. That happens by itself at the next start, as long as the
 kernel headers are updated too (the installer sets that up). It takes a few minutes.

@@ -1,9 +1,129 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The parts of the IEEE 802.15.4 MAC that run on the host: checksum, channels, encryption."""
 
+import ctypes
 import struct
 
-from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+except ImportError:                 # e.g. Home Assistant OS without python-cryptography
+    class AESCCM:
+        """The tiny part of cryptography's AESCCM API we use, through OpenSSL's libcrypto."""
+
+        _SET_IVLEN, _GET_TAG, _SET_TAG = 0x9, 0x10, 0x11
+        _lib = None
+
+        @classmethod
+        def _crypto(cls):
+            if cls._lib is None:
+                last = None
+                for name in ("libcrypto.so.3", "libcrypto.so"):
+                    try:
+                        lib = ctypes.CDLL(name)
+                        break
+                    except OSError as e:
+                        last = e
+                else:
+                    raise RuntimeError("neither cryptography nor libcrypto is available") from last
+                lib.EVP_CIPHER_CTX_new.restype = ctypes.c_void_p
+                lib.EVP_CIPHER_CTX_free.argtypes = [ctypes.c_void_p]
+                lib.EVP_aes_128_ccm.restype = ctypes.c_void_p
+                for fn in (lib.EVP_EncryptInit_ex, lib.EVP_DecryptInit_ex):
+                    fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                   ctypes.c_void_p, ctypes.c_void_p]
+                    fn.restype = ctypes.c_int
+                lib.EVP_CIPHER_CTX_ctrl.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                                    ctypes.c_int, ctypes.c_void_p]
+                lib.EVP_CIPHER_CTX_ctrl.restype = ctypes.c_int
+                for fn in (lib.EVP_EncryptUpdate, lib.EVP_DecryptUpdate):
+                    fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                   ctypes.POINTER(ctypes.c_int), ctypes.c_void_p, ctypes.c_int]
+                    fn.restype = ctypes.c_int
+                for fn in (lib.EVP_EncryptFinal_ex, lib.EVP_DecryptFinal_ex):
+                    fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+                    fn.restype = ctypes.c_int
+                cls._lib = lib
+            return cls._lib
+
+        def __init__(self, key: bytes, tag_length: int = 16):
+            if len(key) != 16 or not 4 <= tag_length <= 16 or tag_length % 2:
+                raise ValueError("invalid AES-CCM parameters")
+            self.key, self.tag_length = bytes(key), tag_length
+
+        def encrypt(self, nonce: bytes, data: bytes, associated_data: bytes) -> bytes:
+            lib = self._crypto()
+            ctx = lib.EVP_CIPHER_CTX_new()
+            if not ctx:
+                raise MemoryError
+            try:
+                outl = ctypes.c_int()
+                key = ctypes.create_string_buffer(self.key, 16)
+                iv = ctypes.create_string_buffer(nonce, len(nonce))
+                if lib.EVP_EncryptInit_ex(ctx, lib.EVP_aes_128_ccm(), None, None, None) != 1 or \
+                   lib.EVP_CIPHER_CTX_ctrl(ctx, self._SET_IVLEN, len(nonce), None) != 1 or \
+                   lib.EVP_CIPHER_CTX_ctrl(ctx, self._SET_TAG, self.tag_length, None) != 1 or \
+                   lib.EVP_EncryptInit_ex(ctx, None, None, key, iv) != 1 or \
+                   lib.EVP_EncryptUpdate(ctx, None, ctypes.byref(outl), None, len(data)) != 1:
+                    raise ValueError("AES-CCM encrypt setup failed")
+                if associated_data:
+                    aad = ctypes.create_string_buffer(associated_data, len(associated_data))
+                    if lib.EVP_EncryptUpdate(ctx, None, ctypes.byref(outl), aad,
+                                             len(associated_data)) != 1:
+                        raise ValueError("AES-CCM encrypt failed")
+                out = ctypes.create_string_buffer(len(data) + 16)
+                n = 0
+                if data:
+                    plain = ctypes.create_string_buffer(data, len(data))
+                    if lib.EVP_EncryptUpdate(ctx, out, ctypes.byref(outl), plain, len(data)) != 1:
+                        raise ValueError("AES-CCM encrypt failed")
+                    n = outl.value
+                final = ctypes.create_string_buffer(16)
+                if lib.EVP_EncryptFinal_ex(ctx, final, ctypes.byref(outl)) != 1:
+                    raise ValueError("AES-CCM encrypt failed")
+                tag = ctypes.create_string_buffer(self.tag_length)
+                if lib.EVP_CIPHER_CTX_ctrl(ctx, self._GET_TAG, self.tag_length, tag) != 1:
+                    raise ValueError("AES-CCM encrypt failed")
+                return out.raw[:n] + tag.raw[:self.tag_length]
+            finally:
+                lib.EVP_CIPHER_CTX_free(ctx)
+
+        def decrypt(self, nonce: bytes, data: bytes, associated_data: bytes) -> bytes:
+            if len(data) < self.tag_length:
+                raise ValueError("AES-CCM tag is missing")
+            payload, tag = data[:-self.tag_length], data[-self.tag_length:]
+            lib = self._crypto()
+            ctx = lib.EVP_CIPHER_CTX_new()
+            if not ctx:
+                raise MemoryError
+            try:
+                outl = ctypes.c_int()
+                key = ctypes.create_string_buffer(self.key, 16)
+                iv = ctypes.create_string_buffer(nonce, len(nonce))
+                tagbuf = ctypes.create_string_buffer(tag, self.tag_length)
+                if lib.EVP_DecryptInit_ex(ctx, lib.EVP_aes_128_ccm(), None, None, None) != 1 or \
+                   lib.EVP_CIPHER_CTX_ctrl(ctx, self._SET_IVLEN, len(nonce), None) != 1 or \
+                   lib.EVP_CIPHER_CTX_ctrl(ctx, self._SET_TAG, self.tag_length, tagbuf) != 1 or \
+                   lib.EVP_DecryptInit_ex(ctx, None, None, key, iv) != 1 or \
+                   lib.EVP_DecryptUpdate(ctx, None, ctypes.byref(outl), None, len(payload)) != 1:
+                    raise ValueError("AES-CCM decrypt setup failed")
+                if associated_data:
+                    aad = ctypes.create_string_buffer(associated_data, len(associated_data))
+                    if lib.EVP_DecryptUpdate(ctx, None, ctypes.byref(outl), aad,
+                                             len(associated_data)) != 1:
+                        raise ValueError("AES-CCM decrypt failed")
+                out = ctypes.create_string_buffer(len(payload) + 16)
+                n = 0
+                if payload:
+                    cipher = ctypes.create_string_buffer(payload, len(payload))
+                    if lib.EVP_DecryptUpdate(ctx, out, ctypes.byref(outl), cipher, len(payload)) != 1:
+                        raise ValueError("AES-CCM decrypt failed")
+                    n = outl.value
+                final = ctypes.create_string_buffer(16)
+                if lib.EVP_DecryptFinal_ex(ctx, final, ctypes.byref(outl)) != 1:
+                    raise ValueError("AES-CCM authentication failed")
+                return out.raw[:n]
+            finally:
+                lib.EVP_CIPHER_CTX_free(ctx)
 
 CHANNELS = range(12, 25)                 # what this radio can reach, see bcm43455.py
 MIC_LENGTHS = (0, 4, 8, 16, 0, 4, 8, 16)

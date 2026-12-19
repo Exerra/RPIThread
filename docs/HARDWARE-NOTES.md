@@ -116,5 +116,12 @@ acknowledgements. Real pairs are usually much closer. Short frames are not affec
 
 ## Chip power
 
-WL_ON is line 1 of the GPIO expander (label `raspberrypi-exp-gpio`); its Linux number differs between kernels.
-The SDIO host is `fe300000.mmcnr`, driver `mmc-bcm2835`.
+On a Pi 4, WL_ON is line 1 of the GPIO expander (label `raspberrypi-exp-gpio`); its Linux number differs
+between kernels. The SDIO host is `fe300000.mmcnr`, driver `mmc-bcm2835`.
+
+On a Pi 5, the SDIO host is `1001100000.mmc`, driver `sdhci-brcmstb`. WL_ON is GPIO 28 of the BCM2712
+GIO controller and is owned by the fixed `wl-on-regulator` that supplies `vmmc` to that host. The line is
+not exportable through `/sys/class/gpio`; unbinding `1001100000.mmc` releases the regulator and switches
+the chip off, and binding it switches the chip on again. `scripts/common.sh` does this through
+`chip_off`/`chip_on`. A Pi 5 whose chip is already stuck in an HT-clock timeout may still need a real
+power cut; a rail toggle alone did not recover that state in reports.

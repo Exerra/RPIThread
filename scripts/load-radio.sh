@@ -22,7 +22,7 @@ for m in wcc cyw bca; do
 done
 chip_on || die "the Wi-Fi chip did not start; see 'dmesg | grep brcmfmac'"
 IFC="$(radio_if)"
-rfkill unblock wifi || true
+if command -v rfkill > /dev/null; then rfkill unblock wifi || true; fi
 if command -v nmcli > /dev/null; then nmcli dev set "$IFC" managed no 2> /dev/null || true; fi
 ip link set "$IFC" up
 log "radio loaded ($IFC)"

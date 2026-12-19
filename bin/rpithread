@@ -75,15 +75,23 @@ doctor() {
     no() { echo "FAIL  $*"; bad=1; }
     check() { local text="$1"; shift; if "$@" > /dev/null 2>&1; then ok "$text"; else no "$text"; fi; }
     d="$(driver_dir)"
-    echo "      $(tr -d '\0' < /proc/device-tree/model), kernel $k, $(. /etc/os-release; echo "$PRETTY_NAME")"
-    check "Raspberry Pi 4 Model B" grep -q 'Raspberry Pi 4 Model B' /proc/device-tree/model
-    check "64-bit system" [ "$(dpkg --print-architecture)" = arm64 ]
+    echo "      $(board_model), kernel $k, $(. /etc/os-release 2> /dev/null; echo "$PRETTY_NAME")"
+    check "supported board (Raspberry Pi 4B or 5B)" supported_board
+    check "64-bit system" [ "$(uname -m)" = aarch64 ]
     check "Wi-Fi driver is a module" modinfo -n brcmfmac
-    check "kernel headers installed" [ -e "/lib/modules/$k/build/Makefile" ]
+    check "Wi-Fi SDIO host present" [ -e "/sys/bus/platform/devices/$MMC_DEV" ]
+    if [ -e "/lib/modules/$k/build/Makefile" ]; then
+        ok "kernel headers installed"
+    elif [ -e "$d/brcmfmac.ko" ]; then
+        ok "prebuilt driver for this kernel installed"
+    else
+        no "kernel headers or prebuilt driver installed"
+    fi
     check "driver built for this kernel" [ -e "$d/brcmfmac.ko" ]
     check "firmware installed" [ -s "$FW_DIR/brcmfmac43455-sdio.bin" ]
     check "docker running" docker info
-    check "stock Wi-Fi driver kept away at boot" grep -qs '^blacklist brcmfmac' /etc/modprobe.d/rpithread.conf
+    check "stock Wi-Fi driver kept away at boot" grep -qs '^blacklist brcmfmac' \
+        /etc/modprobe.d/rpithread.conf /usr/lib/modprobe.d/rpithread.conf
     check "starts at boot" systemctl is-enabled rpithread.timer
     [ ! -e "$STATE_DIR/unfinished-starts" ] || no "$(cat "$STATE_DIR/unfinished-starts") start(s) never finished (see CLAUDE.md, 'Troubleshooting')"
     check "service running" active
